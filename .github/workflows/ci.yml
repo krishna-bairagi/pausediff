@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    name: Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Sync dependencies (including real LangGraph runtime oracle in dev)
+        run: uv sync --python ${{ matrix.python-version }} --all-extras
+
+      - name: Ruff format & lint
+        run: |
+          uv run --python ${{ matrix.python-version }} ruff format --check src tests
+          uv run --python ${{ matrix.python-version }} ruff check src tests
+
+      - name: Strict Mypy
+        run: uv run --python ${{ matrix.python-version }} mypy src
+
+      - name: Pytest suite (real LangGraph oracle, SQLite scanner, gstack regressions, 28-case bench)
+        run: uv run --python ${{ matrix.python-version }} pytest -v
+
+      - name: Zero-LLM Demo & 28-case PauseDiffBench CLI
+        run: |
+          uv run --python ${{ matrix.python-version }} pausediff demo
+          uv run --python ${{ matrix.python-version }} pausediff bench
+
+      - name: Build sdist & wheel + verify clean isolated wheel install without pytest or langgraph
+        run: |
+          uv build
+          WHEEL=$(ls dist/*.whl | head -n 1)
+          uv venv --python ${{ matrix.python-version }} /tmp/pausediff-smoke-${{ matrix.python-version }}
+          uv pip install --python /tmp/pausediff-smoke-${{ matrix.python-version }}/bin/python "$WHEEL"
+          /tmp/pausediff-smoke-${{ matrix.python-version }}/bin/python -c "import sys; sys.modules['pytest']=None; sys.modules['langgraph']=None; import pausediff; print('Clean pure-Python wheel import OK:', pausediff.__version__)"
+          /tmp/pausediff-smoke-${{ matrix.python-version }}/bin/pausediff demo > /dev/null
